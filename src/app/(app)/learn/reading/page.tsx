@@ -18,6 +18,7 @@ interface Material {
   level: string;
   topic: string;
   source?: string;
+  notice?: string;
   taskId?: string;
 }
 
@@ -59,6 +60,7 @@ function ReadingInner() {
       <p style={{ color: "var(--muted)", marginBottom: 4 }}>
         阅读 · {material.level} · {material.topic}
         {material.source === "fallback" ? " · 本地内容" : " · AI 生成"}
+        {material.notice ? `（${material.notice}）` : ""}
       </p>
       <h1 className="display" style={{ fontSize: 28, marginTop: 0 }}>{material.title}</h1>
 

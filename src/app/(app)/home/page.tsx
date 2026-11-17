@@ -2,7 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ExtraGroupButton } from "@/components/ExtraGroupButton";
 import { apiGetPlan } from "@/lib/local-api";
+import { taskHref } from "@/lib/task-href";
 import type { DailyTask, UserProfile } from "@/lib/types";
 
 export default function HomePage() {
@@ -82,7 +84,7 @@ export default function HomePage() {
           { href: "/learn", title: "今日学习", desc: "按计划完成任务" },
           { href: "/speaking", title: "AI 口语", desc: "场景对话纠错" },
           { href: "/learn/reading", title: "阅读听力", desc: "理解输入训练" },
-          { href: "/learn/review", title: "单词复习", desc: "间隔重复巩固" },
+          { href: "/report", title: "掌握情况", desc: "各项能力与知识点进度" },
         ].map((item) => (
           <Link
             key={item.href}
@@ -122,25 +124,15 @@ export default function HomePage() {
             </Link>
           ))}
         </div>
+        <div style={{ marginTop: 12 }}>
+          {done === tasks.length && tasks.length > 0 && (
+            <p style={{ fontSize: 13, color: "var(--brand-deep)" }}>
+              今日任务全部完成！还想继续练，可以再来一组。
+            </p>
+          )}
+          <ExtraGroupButton primary={done === tasks.length && tasks.length > 0} onAdded={setTasks} />
+        </div>
       </section>
     </main>
   );
-}
-
-function taskHref(t: DailyTask) {
-  const q = `?taskId=${t.id}`;
-  switch (t.type) {
-    case "vocabulary":
-      return `/learn/vocab${q}`;
-    case "reading":
-      return `/learn/reading${q}`;
-    case "listening":
-      return `/learn/listening${q}`;
-    case "speaking":
-      return `/speaking${q}`;
-    case "review":
-      return `/learn/review${q}`;
-    default:
-      return "/learn";
-  }
 }

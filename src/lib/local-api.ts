@@ -13,12 +13,23 @@ import {
   setSessionUser,
 } from "./auth";
 import { getAiSettings, saveAiSettings } from "./ai-settings";
+import {
+  ensureLearnerModel,
+  getMasteryOverview,
+  recordExternalAnswers,
+  recordSessionRate,
+  startPracticeBatch,
+  submitPracticeAnswer,
+} from "./adaptive/practice";
+import { vocabKpId } from "./adaptive/local-bank";
+import { requestChat } from "./ai";
 import { cefrToDifficulty } from "./cefr";
 import { generateListening, generateReading } from "./content";
 import { db, nowIso, todayStr } from "./db";
 import { generateSpeakingReply } from "./grading";
 import { answerPlacement, startPlacement } from "./placement";
 import {
+  addExtraGroup,
   completeTask,
   deleteUnfinishedTasksForDate,
   ensureDailyPlan,
@@ -26,14 +37,19 @@ import {
   getTask,
 } from "./plan";
 import {
-  adjustSkillAfterSession,
   ensureSeeded,
   getProfile,
   recordStudyActivity,
   updateProfileSettings,
 } from "./profile";
 import { nextReviewDate } from "./srs";
-import type { CefrLevel, SpeakingCorrection, SpeakingTurn } from "./types";
+import type {
+  CefrLevel,
+  PracticeQuestion,
+  Skill,
+  SpeakingCorrection,
+  SpeakingTurn,
+} from "./types";
 
 export { getAiSettings, saveAiSettings };
 
@@ -109,7 +125,11 @@ export async function apiAnswerPlacement(body: {
       selectedIndex: body.selectedIndex,
       text: body.text,
     });
-    if (result.done) await ensureDailyPlan(user.id);
+    if (result.done) {
+      // 重新测评后，能力值按新的测评结果重新初始化（知识点掌握记录保留）
+      await db.skillStates.where("userId").equals(user.id).delete();
+      await ensureDailyPlan(user.id);
+    }
     return ok(result);
   } catch (err) {
     return fail(err);
@@ -199,7 +219,10 @@ export async function apiCreateReading(body: {
     if (!profile) throw new Error("用户不存在");
     const topic = body.topic || profile.interests[0] || "生活";
     const level = (body.level || profile.skills.reading) as CefrLevel;
-    const { material, source } = await generateReading(level, topic);
+    const recent = (await db.readingMaterials.where("userId").equals(user.id).toArray())
+      .slice(-10)
+      .map((m) => m.title);
+    const { material, source, notice } = await generateReading(level, topic, recent);
     const id = await db.readingMaterials.add({
       userId: user.id,
       title: material.title,
@@ -214,7 +237,7 @@ export async function apiCreateReading(body: {
       topic: material.topic,
       createdAt: nowIso(),
     });
-    return ok({ id, ...material, source, taskId: body.taskId });
+    return ok({ id, ...material, source, notice, taskId: body.taskId });
   } catch (err) {
     return fail(err);
   }
@@ -243,7 +266,17 @@ export async function apiSubmitReading(body: {
       rate,
       body.durationSec || 0
     );
-    await adjustSkillAfterSession(user.id, "reading", rate);
+    await recordExternalAnswers(
+      user.id,
+      "reading",
+      questions.map((q, i) => ({
+        kpId: "reading:passage",
+        label: "阅读·篇章理解",
+        difficulty: cefrToDifficulty(row.level) + 0.5,
+        correct: body.answers[i] === q.answer,
+        prompt: q.q,
+      }))
+    );
 
     for (const v of row.keyVocab || []) {
       let word = await db.vocabulary
@@ -303,7 +336,10 @@ export async function apiCreateListening(body: {
     const profile = await getProfile(user.id);
     if (!profile) throw new Error("用户不存在");
     const level = (body.level || profile.skills.listening) as CefrLevel;
-    const { material, source } = await generateListening(level);
+    const recent = (await db.listeningMaterials.where("userId").equals(user.id).toArray())
+      .slice(-10)
+      .map((m) => m.title);
+    const { material, source, notice } = await generateListening(level, recent);
     const id = await db.listeningMaterials.add({
       userId: user.id,
       title: material.title,
@@ -314,7 +350,7 @@ export async function apiCreateListening(body: {
       level: material.level,
       createdAt: nowIso(),
     });
-    return ok({ id, ...material, source, taskId: body.taskId });
+    return ok({ id, ...material, source, notice, taskId: body.taskId });
   } catch (err) {
     return fail(err);
   }
@@ -343,7 +379,17 @@ export async function apiSubmitListening(body: {
       rate,
       body.durationSec || 0
     );
-    await adjustSkillAfterSession(user.id, "listening", rate);
+    await recordExternalAnswers(
+      user.id,
+      "listening",
+      questions.map((q, i) => ({
+        kpId: "listening:passage",
+        label: "听力·短文理解",
+        difficulty: cefrToDifficulty(row.level) + 0.5,
+        correct: body.answers[i] === q.answer,
+        prompt: q.q,
+      }))
+    );
     if (body.taskId) {
       const task = await getTask(user.id, body.taskId);
       if (task) await completeTask(user.id, body.taskId);
@@ -538,7 +584,7 @@ export async function apiVocabFinish(body: {
       rate,
       body.durationSec || 0
     );
-    await adjustSkillAfterSession(user.id, "vocabulary", rate);
+    await recordVocabKps(user.id, body.results);
     if (body.taskId) {
       const task = await getTask(user.id, body.taskId);
       if (task) await completeTask(user.id, body.taskId);
@@ -589,7 +635,12 @@ export async function apiGetReview() {
         explanation: e.explanation,
         created_at: e.createdAt,
       }));
-    return ok({ words, errors });
+    const overview = await getMasteryOverview(user.id);
+    const dueKnowledge = overview
+      .filter((o) => o.dueCount > 0)
+      .map((o) => ({ skill: o.skill, label: o.label, count: o.dueCount }))
+      .sort((a, b) => b.count - a.count);
+    return ok({ words, errors, dueKnowledge });
   } catch (err) {
     return fail(err);
   }
@@ -612,6 +663,7 @@ export async function apiSubmitReview(body: {
     for (const id of errorIds) {
       await db.errorRecords.update(id, { reviewed: true });
     }
+    await recordVocabKps(user.id, wordResults);
     const total = wordResults.length || 1;
     await recordStudyActivity(
       user.id,
@@ -733,7 +785,7 @@ export async function apiSpeakingFinish(body: {
       rate,
       body.durationSec || 0
     );
-    await adjustSkillAfterSession(user.id, "speaking", rate);
+    await recordSessionRate(user.id, "speaking", rate);
     if (body.taskId) {
       const task = await getTask(user.id, body.taskId);
       if (task) await completeTask(user.id, body.taskId);
@@ -742,4 +794,134 @@ export async function apiSpeakingFinish(body: {
   } catch (err) {
     return fail(err);
   }
+}
+
+// ------------------------------------------------------------ 自适应练习
+
+async function recordVocabKps(
+  userId: string,
+  results: { wordId: number; remembered: boolean }[]
+) {
+  const items = [];
+  for (const r of results) {
+    const w = await db.vocabulary.get(r.wordId);
+    if (!w) continue;
+    items.push({
+      kpId: vocabKpId(w.word),
+      label: w.word,
+      difficulty: cefrToDifficulty(w.cefrLevel) + 0.3,
+      correct: r.remembered,
+    });
+  }
+  await recordExternalAnswers(userId, "vocabulary", items);
+}
+
+const SKILLS: Skill[] = ["vocabulary", "grammar", "reading", "listening", "writing", "speaking"];
+
+function asSkill(s: string | null | undefined): Skill {
+  if (s && (SKILLS as string[]).includes(s)) return s as Skill;
+  throw new Error("未知的练习类型");
+}
+
+export async function apiStartPractice(body: {
+  skill: string;
+  count?: number;
+  mode?: "normal" | "review";
+}) {
+  try {
+    const user = requireUser();
+    await ensureSeeded();
+    return ok(
+      await startPracticeBatch(user.id, asSkill(body.skill), {
+        count: body.count,
+        mode: body.mode,
+      })
+    );
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function apiAnswerPractice(body: {
+  question: PracticeQuestion;
+  selectedIndex?: number;
+  text?: string;
+}) {
+  try {
+    const user = requireUser();
+    return ok(
+      await submitPracticeAnswer(user.id, body.question, {
+        selectedIndex: body.selectedIndex,
+        text: body.text,
+      })
+    );
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function apiFinishPractice(body: {
+  skill: string;
+  correct: number;
+  total: number;
+  durationSec?: number;
+  taskId?: string;
+}) {
+  try {
+    const user = requireUser();
+    const skill = asSkill(body.skill);
+    const rate = body.total ? body.correct / body.total : 0;
+    await recordStudyActivity(
+      user.id,
+      `practice:${skill}`,
+      { correct: body.correct, total: body.total },
+      rate,
+      body.durationSec || 0
+    );
+    if (body.taskId) {
+      const task = await getTask(user.id, body.taskId);
+      if (task) await completeTask(user.id, body.taskId);
+    }
+    const profile = await getProfile(user.id);
+    return ok({ rate, profile });
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function apiGetMastery() {
+  try {
+    const user = requireUser();
+    await ensureLearnerModel(user.id);
+    return ok({ skills: await getMasteryOverview(user.id) });
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+export async function apiAddExtraGroup() {
+  try {
+    const user = requireUser();
+    const profile = await getProfile(user.id);
+    if (!profile?.placementCompleted) throw new Error("请先完成分级测评");
+    await addExtraGroup(user.id);
+    const tasks = await ensureDailyPlan(user.id);
+    return ok({ tasks });
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+/** 「我的」页面：测试 AI 连接（不会输出 Key） */
+export async function apiTestAi() {
+  const r = await requestChat(
+    [
+      { role: "system", content: "Reply with the single word OK." },
+      { role: "user", content: "ping" },
+    ],
+    { timeoutMs: 15000, temperature: 0 }
+  );
+  return r.ok
+    ? { ok: true, message: "连接成功，之后会优先用 AI 出题和批改。" }
+    : { ok: false, message: r.error };
 }

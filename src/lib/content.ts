@@ -1,4 +1,5 @@
-import { chatJson } from "./ai";
+import { z } from "zod";
+import { chatJsonStrict, isAiConfigured } from "./ai";
 import type { CefrLevel, ListeningMaterial, ReadingMaterial } from "./types";
 
 const READING_SEEDS: Record<
@@ -366,42 +367,92 @@ function clampLevel(level: CefrLevel): CefrLevel {
   return level;
 }
 
+const QSchema = z
+  .object({
+    q: z.string().min(3).max(300),
+    options: z.array(z.string().min(1).max(200)).min(3).max(4),
+    answer: z.number().int().min(0).max(3),
+    explanation: z.string().min(1).max(300),
+  })
+  .refine((q) => q.answer < q.options.length, { message: "答案越界" });
+
+const ReadingSchema = z.object({
+  title: z.string().min(1).max(120),
+  content: z.string().min(40).max(3000),
+  translation: z.string().min(1).max(3000),
+  sentences: z.array(z.object({ en: z.string(), zh: z.string() })).max(40).default([]),
+  keyVocab: z.array(z.object({ word: z.string(), meaning: z.string() })).max(20).default([]),
+  phrases: z.array(z.object({ phrase: z.string(), meaning: z.string() })).max(20).default([]),
+  grammarNotes: z.array(z.string()).max(10).default([]),
+  questions: z.array(QSchema).min(1).max(8),
+});
+
+const ListeningSchema = z.object({
+  title: z.string().min(1).max(120),
+  script: z.string().min(20).max(2000),
+  translation: z.string().min(1).max(2000),
+  keyVocab: z.array(z.object({ word: z.string(), meaning: z.string() })).max(20).default([]),
+  questions: z.array(QSchema).min(1).max(8),
+});
+
+/** 选一篇最近没读过的种子材料（同级别轮换，没有就用相邻级别） */
+function pickSeed<T extends { title: string }>(
+  table: Record<string, T[]>,
+  lv: CefrLevel,
+  avoid: string[]
+): T {
+  const order: CefrLevel[] = ["A1", "A2", "B1", "B2"];
+  const idx = Math.max(0, order.indexOf(lv));
+  const near = [lv, order[idx - 1], order[idx + 1]].filter(Boolean) as CefrLevel[];
+  for (const l of near) {
+    const fresh = (table[l] || []).find((m) => !avoid.includes(m.title));
+    if (fresh) return fresh;
+  }
+  const pool = table[lv] || table.A2;
+  return pool[avoid.length % pool.length];
+}
+
 export async function generateReading(
   level: CefrLevel,
-  topic: string
-): Promise<{ material: Omit<ReadingMaterial, "id">; source: "ai" | "fallback" }> {
+  topic: string,
+  avoidTitles: string[] = []
+): Promise<{ material: Omit<ReadingMaterial, "id">; source: "ai" | "fallback"; notice?: string }> {
   const lv = clampLevel(level);
-  const seeds = READING_SEEDS[lv] || READING_SEEDS.A2;
-  const base = {
-    ...seeds[0],
-    topic,
-    level: lv,
-  };
-
-  const { data, source } = await chatJson<Omit<ReadingMaterial, "id">>(
-    `Generate an English reading passage for CEFR ${lv} about ${topic}. Keep vocabulary appropriate to ${lv}. Return JSON with title, content, translation (Chinese), sentences ([{en,zh}]), keyVocab ([{word,meaning}]), phrases ([{phrase,meaning}]), grammarNotes (string[]), questions ([{q,options,answer,explanation}]), level, topic.`,
-    `Level: ${lv}. Topic: ${topic}. About 120-220 words for B1+, shorter for A1-A2.`,
-    () => base
+  const base = { ...pickSeed(READING_SEEDS, lv, avoidTitles), level: lv };
+  if (!isAiConfigured()) return { material: base, source: "fallback" };
+  const r = await chatJsonStrict(
+    `Generate an English reading passage for CEFR ${lv} about ${topic}. Keep vocabulary appropriate to ${lv}. Return JSON with title, content, translation (Chinese), sentences ([{en,zh}]), keyVocab ([{word,meaning}]), phrases ([{phrase,meaning}]), grammarNotes (string[], Chinese), questions ([{q,options (4),answer (0-based index),explanation (Chinese)}]).`,
+    `Level: ${lv}. Topic: ${topic}. About 120-220 words for B1+, shorter for A1-A2. 3-4 questions.${
+      avoidTitles.length ? ` Do not reuse these titles/topics: ${avoidTitles.join("; ")}.` : ""
+    }`,
+    { temperature: 0.8 }
   );
-
-  return { material: { ...data, level: lv, topic }, source };
+  if (!r.ok) return { material: base, source: "fallback", notice: r.error };
+  const p = ReadingSchema.safeParse(r.data);
+  if (!p.success) return { material: base, source: "fallback", notice: "AI 返回的阅读材料格式不正确，已使用本地材料。" };
+  return { material: { ...p.data, level: lv, topic }, source: "ai" };
 }
 
 export async function generateListening(
-  level: CefrLevel
+  level: CefrLevel,
+  avoidTitles: string[] = []
 ): Promise<{
   material: Omit<ListeningMaterial, "id">;
   source: "ai" | "fallback";
+  notice?: string;
 }> {
   const lv = clampLevel(level);
-  const seeds = LISTENING_SEEDS[lv] || LISTENING_SEEDS.A2;
-  const base = { ...seeds[0], level: lv };
-
-  const { data, source } = await chatJson<Omit<ListeningMaterial, "id">>(
-    `Generate a short English listening script for CEFR ${lv}. Return JSON with title, script, translation (Chinese), keyVocab ([{word,meaning}]), questions ([{q,options,answer,explanation}]), level.`,
-    `Level: ${lv}. Script should be 2-5 sentences.`,
-    () => base
+  const base = { ...pickSeed(LISTENING_SEEDS, lv, avoidTitles), level: lv };
+  if (!isAiConfigured()) return { material: base, source: "fallback" };
+  const r = await chatJsonStrict(
+    `Generate a short English listening script for CEFR ${lv}. Return JSON with title, script, translation (Chinese), keyVocab ([{word,meaning}]), questions ([{q,options (4),answer (0-based index),explanation (Chinese)}]).`,
+    `Level: ${lv}. Script should be 2-5 sentences. 2-3 questions.${
+      avoidTitles.length ? ` Do not reuse these titles/topics: ${avoidTitles.join("; ")}.` : ""
+    }`,
+    { temperature: 0.8 }
   );
-
-  return { material: { ...data, level: lv }, source };
+  if (!r.ok) return { material: base, source: "fallback", notice: r.error };
+  const p = ListeningSchema.safeParse(r.data);
+  if (!p.success) return { material: base, source: "fallback", notice: "AI 返回的听力材料格式不正确，已使用本地材料。" };
+  return { material: { ...p.data, level: lv }, source: "ai" };
 }

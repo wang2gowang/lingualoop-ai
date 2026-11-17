@@ -1,5 +1,6 @@
 import Dexie, { type Table } from "dexie";
-import type { CefrLevel, TaskStatus, TaskType } from "./types";
+import type { KnowledgePoint, SkillState } from "./adaptive/engine";
+import type { CefrLevel, PracticeQuestion, Skill, TaskStatus, TaskType } from "./types";
 
 export interface UserRow {
   id: string;
@@ -151,6 +152,29 @@ export interface PlacementSessionRow {
   createdAt: string;
 }
 
+export type KnowledgePointRow = KnowledgePoint;
+export type SkillStateRow = SkillState;
+
+export interface QuestionHistoryRow {
+  id?: number;
+  userId: string;
+  skill: Skill;
+  fingerprint: string;
+  kpId: string;
+  prompt: string;
+  correct: boolean;
+  createdAt: string;
+}
+
+export interface QuestionCacheRow {
+  id: string; // `${userId}|${skill}`
+  userId: string;
+  skill: Skill;
+  target: number;
+  questions: PracticeQuestion[];
+  createdAt: string;
+}
+
 class LinguaLoopDB extends Dexie {
   users!: Table<UserRow, string>;
   profiles!: Table<ProfileRow, string>;
@@ -163,6 +187,10 @@ class LinguaLoopDB extends Dexie {
   speakingSessions!: Table<SpeakingSessionRow, number>;
   errorRecords!: Table<ErrorRecordRow, number>;
   placementSessions!: Table<PlacementSessionRow, string>;
+  knowledgePoints!: Table<KnowledgePointRow, string>;
+  skillStates!: Table<SkillStateRow, string>;
+  questionHistory!: Table<QuestionHistoryRow, number>;
+  questionCache!: Table<QuestionCacheRow, string>;
 
   constructor() {
     super("lingualoop");
@@ -178,6 +206,14 @@ class LinguaLoopDB extends Dexie {
       speakingSessions: "++id, userId",
       errorRecords: "++id, userId, reviewed",
       placementSessions: "id, userId",
+    });
+    // v2：自适应学习（知识点掌握度、能力状态、题目指纹、预生成题目缓存）。
+    // 只新增表，旧表和旧数据原样保留。
+    this.version(2).stores({
+      knowledgePoints: "id, userId, [userId+skill], nextReviewAt",
+      skillStates: "id, userId",
+      questionHistory: "++id, userId, [userId+skill], [userId+fingerprint], createdAt",
+      questionCache: "id, userId",
     });
   }
 }

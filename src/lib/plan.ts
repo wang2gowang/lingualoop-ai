@@ -1,110 +1,108 @@
+import {
+  allocateMinutes,
+  diffToSublevel,
+  isDue,
+  recentAccuracy,
+  skillWeights,
+  type SkillSummary,
+} from "./adaptive/engine";
+import { ALL_SKILLS, getSkillState } from "./adaptive/practice";
+import { SKILL_LABELS } from "./cefr";
 import { db, todayStr } from "./db";
 import { getProfile } from "./profile";
-import type { DailyTask, TaskType } from "./types";
+import type { DailyTask, Skill, TaskType } from "./types";
 
-function minutesForDaily(dailyMinutes: number) {
-  if (dailyMinutes <= 15) {
-    return { vocabulary: 5, reading: 5, speaking: 3, review: 2, listening: 0 };
+type TaskDef = {
+  type: TaskType;
+  title: string;
+  description: string;
+  estimatedMinutes: number;
+  payload: Record<string, unknown>;
+};
+
+/** 根据最新掌握度汇总每项能力（能力值、到期/薄弱知识点数、最近正确率） */
+export async function skillSummaries(userId: string): Promise<SkillSummary[]> {
+  const today = todayStr();
+  const kps = await db.knowledgePoints.where("userId").equals(userId).toArray();
+  const out: SkillSummary[] = [];
+  for (const skill of ALL_SKILLS) {
+    const st = await getSkillState(userId, skill);
+    const mine = kps.filter((k) => k.skill === skill);
+    out.push({
+      skill,
+      ability: st.ability,
+      dueCount: mine.filter((k) => k.status !== "mastered" && isDue(k, today)).length,
+      weakCount: mine.filter((k) => k.status === "learning").length,
+      accuracy: recentAccuracy(st),
+    });
   }
-  if (dailyMinutes <= 30) {
-    return {
-      vocabulary: 8,
-      reading: 8,
-      listening: 6,
-      speaking: 5,
-      review: 3,
-    };
-  }
+  return out;
+}
+
+function practiceTask(skill: Skill, minutes: number, summary: SkillSummary | undefined, extra = false): TaskDef {
+  const count = Math.max(5, Math.min(15, Math.round(minutes * 1.2)));
+  const level = summary ? diffToSublevel(summary.ability) : "";
+  const due = summary?.dueCount ? `，${summary.dueCount} 个知识点待巩固` : "";
   return {
-    vocabulary: 12,
-    reading: 12,
-    listening: 10,
-    speaking: 15,
-    review: 8,
+    type: "practice",
+    title: `${extra ? "再来一组 · " : ""}${SKILL_LABELS[skill]}自适应练习`,
+    description: `当前 ${level}${due} · 难度随答题实时调整`,
+    estimatedMinutes: minutes,
+    payload: { skill, count, extra },
   };
 }
 
-export async function ensureDailyPlan(
-  userId: string,
-  date = todayStr()
-): Promise<DailyTask[]> {
-  const existing = await db.learningTasks
-    .where("[userId+date]")
-    .equals([userId, date])
-    .toArray();
-
-  if (existing.length > 0) {
-    return existing.map((t) => ({
-      id: t.id,
-      type: t.type,
-      title: t.title,
-      description: t.description,
-      status: t.status,
-      estimatedMinutes: t.estimatedMinutes,
-      payload: t.payload || {},
-    }));
-  }
-
+/**
+ * 按薄弱度动态安排今日任务：薄弱项分到更多时间；阅读/口语时间充足时用完整的阅读/对话页面，
+ * 否则用自适应练习；最后固定一项复习（到期单词 + 错题 + 未掌握知识点）。
+ */
+export async function buildPlanDefs(userId: string): Promise<TaskDef[]> {
   const profile = await getProfile(userId);
-  if (!profile || !profile.placementCompleted) return [];
-
-  const mins = minutesForDaily(profile.dailyMinutes);
+  if (!profile) return [];
+  const summaries = await skillSummaries(userId);
+  const weights = skillWeights(summaries);
+  const total = profile.dailyMinutes || 15;
+  const dueTotal = summaries.reduce((a, s) => a + s.dueCount, 0);
+  const reviewMin = Math.max(2, Math.min(Math.round(total * 0.25), Math.round(total * 0.1) + Math.floor(dueTotal / 5)));
+  const n = total <= 15 ? 3 : total <= 30 ? 4 : 6;
+  const alloc = allocateMinutes(weights, total - reviewMin, n);
   const topic = profile.interests[0] || "生活";
-  const weakSkill = Object.entries(profile.skills).sort((a, b) =>
-    a[1].localeCompare(b[1])
-  )[0]?.[0];
-
-  const defs: {
-    type: TaskType;
-    title: string;
-    description: string;
-    estimatedMinutes: number;
-    payload: Record<string, unknown>;
-  }[] = [
-    {
-      type: "vocabulary",
-      title: "高频词汇",
-      description: `根据你的 ${profile.skills.vocabulary} 水平学习今日单词`,
-      estimatedMinutes: mins.vocabulary,
-      payload: { count: profile.dailyMinutes >= 60 ? 15 : 10 },
-    },
-    {
-      type: "reading",
-      title: "英语阅读",
-      description: `主题「${topic}」· 难度贴近 ${profile.skills.reading}`,
-      estimatedMinutes: mins.reading,
-      payload: { topic, level: profile.skills.reading },
-    },
-  ];
-
-  if (mins.listening) {
-    defs.push({
-      type: "listening",
-      title: "听力训练",
-      description: `难度贴近 ${profile.skills.listening}`,
-      estimatedMinutes: mins.listening,
-      payload: { level: profile.skills.listening },
-    });
+  const defs: TaskDef[] = [];
+  for (const { skill, minutes } of alloc) {
+    const sum = summaries.find((s) => s.skill === skill);
+    if (skill === "reading" && minutes >= 10) {
+      defs.push({
+        type: "reading",
+        title: "英语阅读",
+        description: `主题「${topic}」· 难度贴近 ${profile.skills.reading}`,
+        estimatedMinutes: minutes,
+        payload: { topic, level: profile.skills.reading },
+      });
+    } else if (skill === "speaking" && minutes >= 10) {
+      defs.push({
+        type: "speaking",
+        title: "口语练习",
+        description: `场景对话 · 当前口语 ${profile.skills.speaking}`,
+        estimatedMinutes: minutes,
+        payload: { scenario: "日常聊天", level: profile.skills.speaking },
+      });
+    } else {
+      defs.push(practiceTask(skill, minutes, sum));
+    }
   }
-
-  defs.push({
-    type: "speaking",
-    title: "口语练习",
-    description: `场景对话 · 当前口语 ${profile.skills.speaking}`,
-    estimatedMinutes: mins.speaking,
-    payload: { scenario: "日常聊天", level: profile.skills.speaking },
-  });
-
   defs.push({
     type: "review",
     title: "错误与单词复习",
-    description: weakSkill
-      ? `重点复习薄弱项，并完成到期单词`
+    description: dueTotal
+      ? `到期单词、错题，以及 ${dueTotal} 个未掌握知识点`
       : "复习到期单词与典型错误",
-    estimatedMinutes: mins.review,
+    estimatedMinutes: reviewMin,
     payload: {},
   });
+  return defs;
+}
 
+async function insertTasks(userId: string, date: string, defs: TaskDef[]): Promise<DailyTask[]> {
   const tasks: DailyTask[] = [];
   await db.transaction("rw", db.learningTasks, async () => {
     for (const d of defs) {
@@ -133,6 +131,45 @@ export async function ensureDailyPlan(
     }
   });
   return tasks;
+}
+
+/** 「再来一组」：按最新掌握度追加 2 项最薄弱能力的自适应练习 */
+export async function addExtraGroup(userId: string, date = todayStr()): Promise<DailyTask[]> {
+  const summaries = await skillSummaries(userId);
+  const weights = skillWeights(summaries);
+  const picks = allocateMinutes(weights, 10, 2);
+  const defs = picks.map(({ skill }) =>
+    practiceTask(skill, 5, summaries.find((s) => s.skill === skill), true)
+  );
+  return insertTasks(userId, date, defs);
+}
+
+export async function ensureDailyPlan(
+  userId: string,
+  date = todayStr()
+): Promise<DailyTask[]> {
+  const existing = await db.learningTasks
+    .where("[userId+date]")
+    .equals([userId, date])
+    .toArray();
+
+  if (existing.length > 0) {
+    return existing.map((t) => ({
+      id: t.id,
+      type: t.type,
+      title: t.title,
+      description: t.description,
+      status: t.status,
+      estimatedMinutes: t.estimatedMinutes,
+      payload: t.payload || {},
+    }));
+  }
+
+  const profile = await getProfile(userId);
+  if (!profile || !profile.placementCompleted) return [];
+
+  const defs = await buildPlanDefs(userId);
+  return insertTasks(userId, date, defs);
 }
 
 export async function completeTask(userId: string, taskId: string) {

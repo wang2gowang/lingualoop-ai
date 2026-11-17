@@ -14,7 +14,8 @@ export type TaskType =
   | "listening"
   | "speaking"
   | "review"
-  | "writing";
+  | "writing"
+  | "practice";
 
 export type TaskStatus = "pending" | "in_progress" | "completed";
 
@@ -117,4 +118,40 @@ export interface SpeakingTurn {
   role: "user" | "assistant";
   text: string;
   corrections?: SpeakingCorrection[];
+}
+
+/** 掌握状态：未学 / 学习中 / 基本掌握 / 完全掌握 */
+export type MasteryStatus = "new" | "learning" | "familiar" | "mastered";
+
+export type PracticeKind = "mcq" | "write" | "speak";
+
+/** 自适应练习中的一道题（AI 生成或本地题库生成，结构一致） */
+export interface PracticeQuestion {
+  id: string;
+  skill: Skill;
+  kind: PracticeKind;
+  /** 知识点 id，例如 vocab:weather、grammar:past-simple、reading:detail */
+  kpId: string;
+  kpLabel: string;
+  /** 难度 1.0–6.99，整数部分对应 A1–C2，小数部分为子级 */
+  difficulty: number;
+  prompt: string;
+  instructionZh?: string;
+  passage?: string;
+  audioText?: string;
+  options?: string[];
+  answerIndex?: number;
+  /** 写作/口语参考答案 */
+  sampleAnswer?: string;
+  /** 口语跟读目标句 */
+  targetText?: string;
+  /** 写作/翻译评分关键词 */
+  keywords?: string[];
+  explanationZh: string;
+  source: "ai" | "local";
+  fingerprint: string;
+  isRetry?: boolean;
+  isRemedial?: boolean;
+  /** 本地题库耗尽、不得不重复旧题时为 true */
+  repeated?: boolean;
 }

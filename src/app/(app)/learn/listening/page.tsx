@@ -14,6 +14,7 @@ interface Material {
   questions: { q: string; options: string[]; answer: number; explanation: string }[];
   level: string;
   source?: string;
+  notice?: string;
   taskId?: string;
 }
 
@@ -49,6 +50,7 @@ function ListeningInner() {
       <p style={{ color: "var(--muted)" }}>
         听力 · {material.level}
         {material.source === "fallback" ? " · 本地内容" : " · AI 生成"}
+        {material.notice ? `（${material.notice}）` : ""}
       </p>
       <h1 className="display" style={{ fontSize: 28, marginTop: 0 }}>{material.title}</h1>
 

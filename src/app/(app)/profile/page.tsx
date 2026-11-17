@@ -9,6 +9,7 @@ import {
   apiPatchProfile,
   getAiSettings,
   saveAiSettings,
+  apiTestAi,
 } from "@/lib/local-api";
 import type { UserProfile } from "@/lib/types";
 
@@ -41,6 +42,17 @@ export default function ProfilePage() {
     await apiPatchProfile(patch);
     await load();
     setSaving(false);
+  }
+
+  async function testAi() {
+    saveAiSettings({ apiKey, baseUrl, model });
+    setAiSaved("正在测试连接…");
+    try {
+      const r = await apiTestAi();
+      setAiSaved(r.message);
+    } catch {
+      setAiSaved("测试失败，请检查设置");
+    }
   }
 
   function saveAi() {
@@ -127,7 +139,7 @@ export default function ProfilePage() {
       <section className="panel" style={{ padding: 18, marginTop: 12 }}>
         <h2 style={{ marginTop: 0, fontSize: 18 }}>AI 接口（可选）</h2>
         <p style={{ marginTop: 0, color: "var(--muted)", fontSize: 13 }}>
-          填写 OpenAI 兼容地址与 Key 后，从前端直接调用生成内容；留空则完全走本地种子内容与规则评分。密钥仅保存在本机。
+          填写 OpenAI 兼容地址与 Key 后，词汇、语法、阅读、听力、写作、口语六类题都会按你的水平和薄弱知识点实时生成新题，并用 AI 批改写作和口语回答；失败时自动改用本地题库。留空则完全走本地题库与规则评分。密钥仅保存在本机，不会写进日志。
         </p>
         <label style={{ display: "grid", gap: 6, marginBottom: 10 }}>
           <span style={{ fontSize: 13 }}>API Base URL</span>
@@ -147,9 +159,14 @@ export default function ProfilePage() {
           <span style={{ fontSize: 13 }}>模型</span>
           <input className="field" value={model} onChange={(e) => setModel(e.target.value)} />
         </label>
-        <button className="btn btn-primary" type="button" onClick={saveAi}>
-          保存 AI 设置
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button className="btn btn-primary" type="button" onClick={saveAi}>
+            保存 AI 设置
+          </button>
+          <button className="btn btn-secondary" type="button" onClick={testAi} disabled={!apiKey.trim()}>
+            测试连接
+          </button>
+        </div>
         {aiSaved && (
           <p style={{ marginBottom: 0, marginTop: 10, fontSize: 13, color: "var(--brand-deep)" }}>
             {aiSaved}

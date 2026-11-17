@@ -1,3 +1,4 @@
+import { EXTRA_VOCAB } from "./adaptive/bank-vocab";
 import { db } from "./db";
 import type { CefrLevel } from "./types";
 
@@ -45,11 +46,30 @@ export const SEED_VOCAB: SeedWord[] = [
   { word: "meticulous", phonetic: "/məˈtɪkjələs/", meaningZh: "一丝不苟的", meaningEn: "very careful about details", example: "She is meticulous about her research.", collocations: "meticulous attention, meticulous planning", cefrLevel: "C1", topic: "科学" },
 ];
 
-export async function seedVocabulary() {
-  const count = await db.vocabulary.count();
-  if (count > 0) return;
+export const ALL_SEED_VOCAB: SeedWord[] = [...SEED_VOCAB, ...EXTRA_VOCAB];
+
+let seeding: Promise<void> | null = null;
+
+export function seedVocabulary(): Promise<void> {
+  // 单例 Promise：并发调用只会执行一次，避免重复插入
+  if (!seeding) {
+    seeding = doSeed().catch((err) => {
+      seeding = null;
+      throw err;
+    });
+  }
+  return seeding;
+}
+
+async function doSeed() {
+  // 只补缺失的词，已有词（含用户阅读时新增的词）保持不变
+  const existing = new Set(
+    (await db.vocabulary.toArray()).map((w) => w.word.toLowerCase())
+  );
+  const missing = ALL_SEED_VOCAB.filter((w) => !existing.has(w.word.toLowerCase()));
+  if (!missing.length) return;
   await db.vocabulary.bulkAdd(
-    SEED_VOCAB.map((w) => ({
+    missing.map((w) => ({
       word: w.word,
       phonetic: w.phonetic,
       meaningZh: w.meaningZh,

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { MasteryPanel } from "@/components/MasteryPanel";
 import { SkillBars } from "@/components/SkillBars";
 import { apiGetProfile } from "@/lib/local-api";
 import type { SkillScores } from "@/lib/types";
@@ -13,15 +14,16 @@ export default function ReportPage() {
   const [weak, setWeak] = useState<string[]>([]);
 
   useEffect(() => {
-    const raw = sessionStorage.getItem("ll_report");
-    if (raw) {
+    // 优先读取最新画像（会随每次答题更新）；读取失败时用分级测试刚生成的报告
+    const fromSession = () => {
+      const raw = sessionStorage.getItem("ll_report");
+      if (!raw) return;
       const data = JSON.parse(raw);
       setSkills(data.skills);
       setOverall(data.overallLevel);
       setReport(data.report);
       setWeak(data.weakGrammar || []);
-      return;
-    }
+    };
     apiGetProfile()
       .then((d) => {
         if (d.profile) {
@@ -29,9 +31,9 @@ export default function ReportPage() {
           setOverall(d.profile.overallLevel);
           setReport(d.profile.reportSummary || "");
           setWeak(d.profile.weakGrammar || []);
-        }
+        } else fromSession();
       })
-      .catch(() => undefined);
+      .catch(fromSession);
   }, []);
 
   if (!skills) {
@@ -54,6 +56,11 @@ export default function ReportPage() {
 
       <section className="panel" style={{ padding: 20, marginTop: 16 }}>
         <SkillBars skills={skills} />
+      </section>
+
+      <section style={{ marginTop: 16 }}>
+        <h2 style={{ fontSize: 18 }}>各项能力与知识点掌握</h2>
+        <MasteryPanel />
       </section>
 
       {weak.length > 0 && (

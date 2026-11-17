@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "npx --yes serve out",
     "lint": "eslint",
-    "apk:sync": "next build && npx cap sync android"
+    "apk:sync": "next build && npx cap sync android",
+    "test": "tsx --test tests/adaptive.test.mts"
   },
   "dependencies": {
     "@capacitor-community/speech-recognition": "^7.0.1",
@@ -18,7 +19,8 @@
     "dexie": "^4.4.7",
     "next": "15.5.29",
     "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "react-dom": "19.1.0",
+    "zod": "^3.25.76"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
@@ -28,7 +30,9 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "15.5.29",
+    "fake-indexeddb": "^6.2.8",
     "tailwindcss": "^4",
+    "tsx": "^4.23.15",
     "typescript": "^5"
   }
 }

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { SpeakButton } from "@/components/SpeakButton";
@@ -20,6 +21,9 @@ function ReviewInner() {
   const [errors, setErrors] = useState<
     { id: number; original: string; correction: string; explanation: string }[]
   >([]);
+  const [dueKnowledge, setDueKnowledge] = useState<
+    { skill: string; label: string; count: number }[]
+  >([]);
   const [idx, setIdx] = useState(0);
   const [results, setResults] = useState<{ wordId: number; remembered: boolean }[]>([]);
   const [done, setDone] = useState(false);
@@ -29,6 +33,7 @@ function ReviewInner() {
       .then((d) => {
         setWords(d.words || []);
         setErrors(d.errors || []);
+        setDueKnowledge(d.dueKnowledge || []);
       })
       .catch(() => undefined);
   }, []);
@@ -71,6 +76,26 @@ function ReviewInner() {
       <p style={{ color: "var(--muted)" }}>
         到期单词 {words.length} · 待复习错误 {errors.length}
       </p>
+
+      {dueKnowledge.length > 0 && (
+        <section className="panel" style={{ padding: 16, marginBottom: 12 }}>
+          <h2 style={{ marginTop: 0, fontSize: 16 }}>未掌握知识点到期复习</h2>
+          <p style={{ color: "var(--muted)", fontSize: 13, marginTop: 0 }}>
+            这些知识点会一直安排复习，直到完全掌握。
+          </p>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+            {dueKnowledge.map((k) => (
+              <Link
+                key={k.skill}
+                href={`/practice?skill=${k.skill}&mode=review`}
+                className="chip"
+              >
+                {k.label} · {k.count} 个 →
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
 
       {errors.length > 0 && (
         <section className="panel" style={{ padding: 16, marginBottom: 12 }}>
