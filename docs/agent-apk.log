@@ -1,0 +1,9 @@
+`docs/TASK_APK.md` 已在 `apk` 分支全部做完并提交（`5913195`）。
+
+**结果摘要**
+- 静态导出：`output: 'export'`，`npm run build` 通过，`out/index.html` 存在
+- 去掉 API / SQLite / JWT Cookie；数据改走 Dexie IndexedDB；账号用 WebCrypto PBKDF2，登录态在本机
+- V1 功能保留；「我的」可填 OpenAI 兼容 API，否则走本地内容与规则评分
+- Capacitor：`com.lingualoop.ai` / `LinguaLoop AI`，已有 `android/`，Manifest 含 `INTERNET` + `RECORD_AUDIO`
+- 脚本：`apk:sync`；未装 Java/SDK、未跑 gradle
+- 说明见 `docs/REPORT_APK.md`

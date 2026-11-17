@@ -1,0 +1,12 @@
+已完成并提交到 `apk` 分支（`60aac7b`）。
+
+**改动要点**
+- 原生环境：`@capacitor-community/text-to-speech@8.0.2` 朗读（en-US、语速、可停止）；`@capacitor-community/speech-recognition@7.0.1` 识别并申请麦克风权限
+- 网页仍走 `speechSynthesis` / Web Speech API
+- 无英文 TTS 语音包时中文提示，不静默失败；识别不可用时可文字输入
+- `SpeakButton` / `MicButton` 改为 async；听力、词汇、阅读、口语、入学测试均经封装调用
+
+**验证**
+- `npm run build` 成功
+- `npx cap sync android` 成功（已注册 2 个原生插件）
+- 说明已追加到 `docs/REPORT_APK.md`
