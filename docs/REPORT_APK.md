@@ -138,3 +138,20 @@ npx cap sync android   # 或 npm run apk:sync
 **测试**：`npm test` 共 33 项全部通过。`tests/speech.test.mts` 改为验证 `available()` 为 false / 挂起 / 报错时仍会 `start()` 并能识别、停止；新增 `tests/mic-button.test.mts`（jsdom）验证 SSR 输出里有按钮，`available()` 为 false / 挂起 / 报错时按钮都显示且点了能开始、停止后按钮还在，没有插件时按钮仍在并提示打字。lint、build、`cap sync`、`assembleDebug` 均通过。
 
 版本 1.3.2（versionCode 5），签名与之前相同，可直接覆盖安装。需要真机验证：三个页面都能看到 🎤 按钮；点了能识别；没有识别服务的手机上点了会提示打字。
+
+## v6（1.3.3）：语音输入改回第一版（v1.3.0）
+
+**原因**：用户反馈 v5 的说话按钮虽然能点，但识别不出任何语音。按用户要求，**只把语音输入（语音识别 / 🎤 按钮）恢复成第一次在手机上用的版本**（提交 `40cb7d6`，v1.3.0，按钮显示“聆听中… 点击停止”的那一版），其他功能全部保留 HEAD 的版本。
+
+**改动**：
+- `src/lib/speech.ts`、`src/components/MicButton.tsx` 恢复为 `40cb7d6` 的内容。朗读（TTS）部分在 v4/v5 中从未改动，与 HEAD 完全一致，朗读照常可用。
+- 删除 `src/lib/speech-session.ts`（SpeechController，已无任何地方使用）。
+- 删除只针对 v4/v5 语音控制器的测试 `tests/speech.test.mts`、`tests/mic-button.test.mts`；`package.json` / `package-lock.json` 恢复为 `40cb7d6`（测试脚本只跑 `tests/adaptive.test.mts`，去掉仅测试用的 `jsdom` 依赖）。语音插件版本未变（`@capacitor-community/speech-recognition` 7.0.1）。
+- 调用语音识别的页面（口语陪练、分级测评、练习）自 v1.3.0 以来没有改过，无需恢复。
+- 自适应学习、AI 出题 / 批改、AI 设置等全部保持 HEAD 不变。
+
+**注意**：这就是 v3 的语音输入，所以 v3 里“有的手机点停止后一直停在‘聆听中’”的老问题也会回来（v4/v5 修的就是这个）。如果再遇到，需要换别的方式修，不能直接用 v4/v5 的方案。
+
+**测试**：lint 通过；`npm test` 共 11 项全部通过；build、`cap sync`、`assembleDebug` 均通过。
+
+版本 1.3.3（versionCode 6），签名与之前相同（同一 debug keystore），可直接覆盖安装，数据保留。
