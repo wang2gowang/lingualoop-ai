@@ -186,11 +186,25 @@ function createWebSpeechPlugin(): SpeechPluginLike | null {
 
 let pluginPromise: Promise<SpeechPluginLike | null> | null = null;
 
-/** 原生用 @capacitor-community/speech-recognition，网页用 Web Speech API；都没有返回 null */
+/** 原生插件是否可用：isNativePlatform() 之外再看插件是否已注册（个别 WebView 下前者判断不准） */
+function hasNativeSpeech(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+    return Capacitor.getPlatform() === "android" || Capacitor.isPluginAvailable("SpeechRecognition");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 原生用 @capacitor-community/speech-recognition，网页用 Web Speech API；都没有返回 null。
+ * 只在用户点按钮时调用；拿不到插件不缓存（下次点击会重试）。按钮本身永远显示，不依赖这里的结果。
+ */
 export function getSpeechPlugin(): Promise<SpeechPluginLike | null> {
   if (!pluginPromise) {
-    pluginPromise = (async () => {
-      if (isNative()) {
+    const p = (async () => {
+      if (hasNativeSpeech()) {
         try {
           const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
           return SpeechRecognition as unknown as SpeechPluginLike;
@@ -200,8 +214,17 @@ export function getSpeechPlugin(): Promise<SpeechPluginLike | null> {
       }
       return createWebSpeechPlugin();
     })();
+    pluginPromise = p;
+    void p.then((r) => {
+      if (!r && pluginPromise === p) pluginPromise = null;
+    });
   }
   return pluginPromise;
+}
+
+/** 仅测试用：注入一个假的插件（传 undefined 恢复默认行为） */
+export function __setSpeechPluginForTests(p: SpeechPluginLike | null | undefined): void {
+  pluginPromise = p === undefined ? null : Promise.resolve(p);
 }
 
 /** 唯一的语音识别入口：每个说话按钮创建一个控制器 */

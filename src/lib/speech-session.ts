@@ -77,6 +77,8 @@ export const SPEECH_HINTS = {
     "这台手机没有可用的语音识别服务（不少国产手机默认没有），请直接在输入框里打字。也可以安装「Google」应用或带语音输入的输入法后再试。",
   PERMISSION:
     "麦克风权限被拒绝，请到系统设置 › 应用 › LinguaLoop AI › 权限 中允许麦克风，或直接打字。",
+  NO_RESPONSE:
+    "语音识别没有反应，可能这台手机缺少语音识别服务。可以再点一次 🎤 试试，或直接在输入框里打字。",
   NO_SPEECH: "没有听到声音，请靠近手机再说一次，或直接打字。",
   EMPTY: "没有识别到内容，请再说一次，或直接打字。",
   FAILED: "语音识别出错了，请再试一次，或直接打字。",
@@ -212,7 +214,10 @@ export class SpeechController {
     return this.text.trim();
   }
 
-  /** 检测是否可用（不申请权限） */
+  /**
+   * 检测 available()（不申请权限）。仅供参考：不少国产手机 available() 返回 false 或一直不返回，
+   * 但实际能识别。界面绝不能因为这里的结果隐藏 / 禁用说话按钮，start() 也不会因此放弃。
+   */
   async probe(): Promise<{ supported: boolean; hint?: string }> {
     try {
       const p = await this.getPlugin();
@@ -241,15 +246,21 @@ export class SpeechController {
     if (sid !== this.session) return;
     if (!plugin) return this.finish({ hint: SPEECH_HINTS.NO_SERVICE });
 
-    try {
-      const { available } = await withTimeout(plugin.available(), this.o.callTimeoutMs);
-      if (sid !== this.session) return;
-      if (!available) return this.finish({ hint: SPEECH_HINTS.NO_SERVICE });
-    } catch {
-      if (sid !== this.session) return;
-      return this.finish({ hint: SPEECH_HINTS.NO_SERVICE });
-    }
+    // available() 只作参考：不等待、不因为 false / 超时而放弃，照样调用 start()。
+    // 结果只用来在“没有任何反应”时给出更准确的中文提示。
+    this.advisoryUnavailable = false;
+    fireAndForget(() =>
+      withTimeout(plugin!.available(), this.o.callTimeoutMs).then(
+        (r) => {
+          if (sid === this.session && r && r.available === false) this.advisoryUnavailable = true;
+        },
+        () => {
+          if (sid === this.session) this.advisoryUnavailable = true;
+        },
+      ),
+    );
 
+    // 权限：明确被拒绝才停下（并提示）；检查本身出错 / 超时就直接尝试 start()，由 start() 的报错给提示
     try {
       let perm = await withTimeout(plugin.checkPermissions(), this.o.callTimeoutMs);
       if (sid !== this.session) return;
@@ -258,10 +269,9 @@ export class SpeechController {
         perm = await plugin.requestPermissions();
         if (sid !== this.session) return;
       }
-      if (perm.speechRecognition !== "granted") return this.finish({ hint: SPEECH_HINTS.PERMISSION });
+      if (perm.speechRecognition === "denied") return this.finish({ hint: SPEECH_HINTS.PERMISSION });
     } catch {
       if (sid !== this.session) return;
-      return this.finish({ hint: SPEECH_HINTS.PERMISSION });
     }
 
     if (currentMode() === "popup") return this.startPopup(plugin, sid);
@@ -329,6 +339,8 @@ export class SpeechController {
   }
 
   private plugin: SpeechPluginLike | null = null;
+  /** available() 返回 false / 超时（仅参考） */
+  private advisoryUnavailable = false;
 
   private trackHandle(sid: number, h: ListenerHandle) {
     if (sid !== this.session) {
@@ -381,7 +393,7 @@ export class SpeechController {
       setMode("popup");
       return this.finish({ hint: SPEECH_HINTS.SWITCH_POPUP });
     }
-    this.finish({ hint: SPEECH_HINTS.NO_SPEECH });
+    this.finish({ hint: this.advisoryUnavailable ? SPEECH_HINTS.NO_RESPONSE : SPEECH_HINTS.NO_SPEECH });
   }
 
   /** 静音 / 超时自动结束：请求原生停止，等最终结果一小会儿 */

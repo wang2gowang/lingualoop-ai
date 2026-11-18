@@ -204,28 +204,61 @@ test("插件 start() 报错时复位并给中文提示", async () => {
   assert.ok(log.hints.includes(SPEECH_HINTS.NO_SERVICE));
 });
 
-test("先检查 available()；不可用时提示打字，不会卡住", async () => {
+test("available() 返回 false 只作参考：照样 start()，能正常识别", async () => {
   const m = mockPlugin({ available: false });
-  const { c, log } = harness(m);
+  const { c, log } = harness(m, { silenceMs: 5000 });
   assert.deepEqual(await c.probe(), { supported: false, hint: SPEECH_HINTS.NO_SERVICE });
   await c.start();
+  assert.equal(c.getState(), "listening");
+  assert.equal(m.calls.start.length, 1, "available()=false 也调用了 start()");
+  m.emit("partialResults", { matches: ["it works anyway"] });
+  c.stop();
   assert.equal(c.getState(), "idle");
-  assert.equal(m.calls.start.length, 0);
-  assert.ok(log.hints.includes(SPEECH_HINTS.NO_SERVICE));
+  assert.deepEqual(log.results, ["it works anyway"]);
   const none = harness(null);
   assert.equal((await none.c.probe()).supported, false);
 });
 
-test("available() 挂起也不会卡住", async () => {
+test("available() 返回 false 且毫无反应：复位并提示打字", async () => {
+  const m = mockPlugin({ available: false });
+  const { c, log } = harness(m);
+  await c.start();
+  await sleep(260);
+  assert.equal(c.getState(), "idle");
+  assert.ok(log.hints.includes(SPEECH_HINTS.NO_RESPONSE));
+});
+
+test("available() 挂起：不等待，立即 start()，停止照样复位", async () => {
   const m = mockPlugin();
   m.plugin.available = () => never();
   const { c } = harness(m);
   await c.start();
+  assert.equal(c.getState(), "listening");
+  assert.equal(m.calls.start.length, 1);
+  c.stop();
   assert.equal(c.getState(), "idle");
 });
 
+test("available() / checkPermissions() 抛错也照样尝试 start()", async () => {
+  const m = mockPlugin();
+  m.plugin.available = () => Promise.reject(new Error("not implemented"));
+  m.plugin.checkPermissions = () => Promise.reject(new Error("boom"));
+  const { c } = harness(m);
+  await c.start();
+  assert.equal(c.getState(), "listening");
+  assert.equal(m.calls.start.length, 1);
+  c.stop();
+});
+
+test("没有插件：点了提示打字，不会卡住", async () => {
+  const { c, log } = harness(null);
+  await c.start();
+  assert.equal(c.getState(), "idle");
+  assert.ok(log.hints.includes(SPEECH_HINTS.NO_SERVICE));
+});
+
 test("申请麦克风权限：拒绝时提示，允许后开始", async () => {
-  const denied = mockPlugin({ perm: "prompt" });
+  const denied = mockPlugin({ perm: "denied" });
   const h1 = harness(denied);
   await h1.c.start();
   assert.equal(denied.calls.requestPermissions, 1);

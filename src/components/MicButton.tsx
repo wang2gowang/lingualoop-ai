@@ -18,35 +18,37 @@ export function MicButton({
   const [state, setState] = useState<ListenState>("idle");
   const [live, setLive] = useState("");
   const [hint, setHint] = useState("");
-  const [support, setSupport] = useState<"pending" | "yes" | "no">("pending");
   const ctrlRef = useRef<SpeechController | null>(null);
+  const aliveRef = useRef(true);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
 
+  // 按钮永远显示：不做 available() / 权限 / 平台的预检查，也不等待挂载完成（SSR 输出里就有按钮）。
+  // 控制器在首次点击或挂载时按需创建；能不能识别只在点了之后才知道，失败就在按钮下方提示打字。
+  const ensureCtrl = (): SpeechController => {
+    if (!ctrlRef.current) {
+      ctrlRef.current = createSpeechController({
+        onState: (st, text) => {
+          if (!aliveRef.current) return;
+          setState(st);
+          setLive(st === "idle" ? "" : text);
+        },
+        onResult: (text) => {
+          if (aliveRef.current) onResultRef.current(text);
+        },
+        onHint: (h) => {
+          if (aliveRef.current) setHint(h);
+        },
+      });
+    }
+    return ctrlRef.current;
+  };
+
   useEffect(() => {
-    let alive = true;
-    const ctrl = createSpeechController({
-      onState: (st, text) => {
-        if (!alive) return;
-        setState(st);
-        setLive(st === "idle" ? "" : text);
-      },
-      onResult: (text) => {
-        if (alive) onResultRef.current(text);
-      },
-      onHint: (h) => {
-        if (alive) setHint(h);
-      },
-    });
-    ctrlRef.current = ctrl;
-    void ctrl.probe().then((r) => {
-      if (!alive) return;
-      setSupport(r.supported ? "yes" : "no");
-      if (!r.supported && r.hint) setHint(r.hint);
-    });
+    aliveRef.current = true;
     return () => {
-      alive = false;
-      ctrl.dispose(); // 卸载时停止识别、移除监听
+      aliveRef.current = false;
+      ctrlRef.current?.dispose(); // 卸载时停止识别、移除监听
       ctrlRef.current = null;
     };
   }, []);
@@ -55,18 +57,6 @@ export function MicButton({
   useEffect(() => {
     if (disabled) ctrlRef.current?.stop();
   }, [disabled]);
-
-  if (support === "pending") {
-    return <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>正在检测语音识别…</p>;
-  }
-
-  if (support === "no") {
-    return (
-      <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>
-        {hint || "当前环境不支持语音识别，请直接打字输入。"}
-      </p>
-    );
-  }
 
   const active = state !== "idle";
   const label =
@@ -85,8 +75,7 @@ export function MicButton({
         className={`btn ${active ? "btn-primary anim-pulse" : "btn-secondary"}`}
         disabled={disabled && !active}
         onClick={() => {
-          const c = ctrlRef.current;
-          if (!c) return;
+          const c = ensureCtrl();
           if (c.isActive()) {
             c.stop();
             return;

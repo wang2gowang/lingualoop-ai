@@ -8,7 +8,7 @@
     "start": "npx --yes serve out",
     "lint": "eslint",
     "apk:sync": "next build && npx cap sync android",
-    "test": "tsx --test tests/adaptive.test.mts tests/speech.test.mts"
+    "test": "tsx --test tests/adaptive.test.mts tests/speech.test.mts tests/mic-button.test.mts"
   },
   "dependencies": {
     "@capacitor-community/speech-recognition": "^7.0.1",
@@ -31,6 +31,7 @@
     "eslint": "^9",
     "eslint-config-next": "15.5.29",
     "fake-indexeddb": "^6.2.8",
+    "jsdom": "^26.1.0",
     "tailwindcss": "^4",
     "tsx": "^4.23.15",
     "typescript": "^5"
