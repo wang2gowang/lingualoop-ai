@@ -8,7 +8,7 @@
     "start": "npx --yes serve out",
     "lint": "eslint",
     "apk:sync": "next build && npx cap sync android",
-    "test": "tsx --test tests/adaptive.test.mts"
+    "test": "tsx --test tests/adaptive.test.mts tests/speech.test.mts"
   },
   "dependencies": {
     "@capacitor-community/speech-recognition": "^7.0.1",

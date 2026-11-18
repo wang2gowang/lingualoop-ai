@@ -103,3 +103,22 @@ npx cap sync android   # 或 npm run apk:sync
 - 掌握度数据只在本机，换手机或清除数据会丢失。
 - 浏览器跨域：已在 App 里开启原生 HTTP；如果在电脑浏览器里跑网页版，个别不支持 CORS 的 AI 服务可能连不上。
 - 只在模拟环境和编译层面验证，还没在真机上点一遍完整流程。
+
+## v4（1.3.1）：修复“说话按钮一直显示 聆听中… 点击停止”
+
+**根本原因**（读了 `@capacitor-community/speech-recognition@7.0.1` 的 Android 源码）：
+1. 插件原生 `stop()` 方法里没有调用 `call.resolve()`，所以 JS 里 `await SpeechRecognition.stop()` 永远不会返回。旧代码点“停止”时先 `await stop()` 再复位界面，于是点了也停不下来。
+2. 旧代码用 `popup:false, partialResults:false`，界面一直等 `start()` 返回。这种模式下 `start()` 只在系统识别服务回调 `onResults/onError` 时才返回；很多手机（尤其国产 ROM 自带的识别服务）不回调，界面就一直卡在“聆听中”，也拿不到文字。
+
+**修复**：
+- 新增 `src/lib/speech-session.ts`（SpeechController），所有说话按钮（口语陪练、分级测评口语题、练习里的跟读/口语题）都通过 `src/lib/speech.ts` → `MicButton` 用它。
+- 开始前先 `available()` 检查、再检查/申请麦克风权限；不可用时显示中文提示“请直接打字”，不会卡住。
+- 改用 `partialResults:true`：插件会立刻返回，识别文字通过 `partialResults` 事件实时显示，`listeningState` 事件判断说完；结束或组件卸载时移除监听。
+- 界面状态从不等待插件的 Promise：点“停止”立即复位、保留已识别的文字；`stop()` 只顺带调用。
+- 自动结束：有文字后静音 2.5 秒、最长 30 秒、开始后 8 秒没有任何反应，都会自动结束；任何报错都会复位并给中文提示。
+- 默认用应用内识别（不弹系统界面），因为插件的 popup 模式依赖手机上有“语音输入”界面（多数是 Google 应用提供），国产手机经常没有，而且没有时插件既不报错也不返回。应用内识别连续两次毫无反应时，自动切换到系统语音输入界面（popup）；如果系统界面也没弹出来，点停止即可复位并切回。
+- 识别到的文字填进口语陪练输入框；跟读题的文字填进答题框，提交后按原来的本地相似度评分。
+- AI 设置和 AI 接口代码没有改动。
+
+**测试**：`npm test` 共 25 项全部通过（新增 14 项语音测试，模拟 start()/stop() 永不返回的插件）；lint、build、`cap sync`、`assembleDebug` 通过。
+版本 1.3.1（versionCode 4），签名与之前相同，可直接覆盖安装。需要真机验证：说话 → 实时出字 → 停顿自动结束；中途点停止；拒绝麦克风权限；没有识别服务的手机。

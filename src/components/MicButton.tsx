@@ -1,14 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  createRecognizer,
-  isNativePlatform,
-  isNativeSpeechAvailable,
-  recognizeOnceNative,
-  stopNativeRecognition,
-} from "@/lib/speech";
+import { createSpeechController, stopSpeaking, type ListenState } from "@/lib/speech";
+import type { SpeechController } from "@/lib/speech-session";
 
+/**
+ * 全应用唯一的语音输入按钮（口语陪练、分级测评口语题、练习里的跟读 / 口语题都用它）。
+ * 状态由 SpeechController 管理：点“停止”一定会退出聆听状态，并把已识别的文字交给 onResult。
+ */
 export function MicButton({
   onResult,
   disabled,
@@ -16,153 +15,96 @@ export function MicButton({
   onResult: (text: string) => void;
   disabled?: boolean;
 }) {
-  const [listening, setListening] = useState(false);
-  const [supported, setSupported] = useState(true);
+  const [state, setState] = useState<ListenState>("idle");
+  const [live, setLive] = useState("");
   const [hint, setHint] = useState("");
-  const [mode, setMode] = useState<"pending" | "native" | "web" | "none">(
-    "pending",
-  );
-  const recRef = useRef<ReturnType<typeof createRecognizer>>(null);
+  const [support, setSupport] = useState<"pending" | "yes" | "no">("pending");
+  const ctrlRef = useRef<SpeechController | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
 
   useEffect(() => {
-    let cancelled = false;
-
-    void (async () => {
-      if (isNativePlatform()) {
-        const ok = await isNativeSpeechAvailable();
-        if (cancelled) return;
-        if (ok) {
-          setMode("native");
-          setSupported(true);
-          return;
-        }
-        setMode("none");
-        setSupported(false);
-        setHint(
-          "当前环境不支持语音识别（常见于部分 Android 设备），请直接打字输入。",
-        );
-        return;
-      }
-
-      const rec = createRecognizer();
-      if (!rec) {
-        if (cancelled) return;
-        setMode("none");
-        setSupported(false);
-        setHint(
-          "当前环境不支持语音识别（常见于部分 Android WebView），请直接打字输入。",
-        );
-        return;
-      }
-
-      rec.onresult = (ev) => {
-        const text = ev.results?.[0]?.[0]?.transcript || "";
-        if (text) onResultRef.current(text);
-        setListening(false);
-        setHint("");
-      };
-      rec.onerror = (ev) => {
-        setListening(false);
-        const code = ev?.error || "";
-        if (code === "not-allowed" || code === "service-not-allowed") {
-          setHint("麦克风权限被拒绝，请在系统设置中允许，或改用文字输入。");
-        } else if (code === "network") {
-          setHint("语音识别暂时不可用，请改用文字输入。");
-        } else {
-          setHint("语音识别失败，请改用文字输入。");
-        }
-      };
-      rec.onend = () => setListening(false);
-      recRef.current = rec;
-      if (cancelled) return;
-      setMode("web");
-      setSupported(true);
-    })();
-
+    let alive = true;
+    const ctrl = createSpeechController({
+      onState: (st, text) => {
+        if (!alive) return;
+        setState(st);
+        setLive(st === "idle" ? "" : text);
+      },
+      onResult: (text) => {
+        if (alive) onResultRef.current(text);
+      },
+      onHint: (h) => {
+        if (alive) setHint(h);
+      },
+    });
+    ctrlRef.current = ctrl;
+    void ctrl.probe().then((r) => {
+      if (!alive) return;
+      setSupport(r.supported ? "yes" : "no");
+      if (!r.supported && r.hint) setHint(r.hint);
+    });
     return () => {
-      cancelled = true;
-      void stopNativeRecognition();
-      try {
-        recRef.current?.stop();
-      } catch {
-        // ignore
-      }
+      alive = false;
+      ctrl.dispose(); // 卸载时停止识别、移除监听
+      ctrlRef.current = null;
     };
   }, []);
 
-  if (mode === "pending") {
+  // 父组件禁用按钮（如正在提交）时，确保不会停在聆听状态
+  useEffect(() => {
+    if (disabled) ctrlRef.current?.stop();
+  }, [disabled]);
+
+  if (support === "pending") {
+    return <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>正在检测语音识别…</p>;
+  }
+
+  if (support === "no") {
     return (
       <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>
-        正在检测语音识别…
+        {hint || "当前环境不支持语音识别，请直接打字输入。"}
       </p>
     );
   }
 
-  if (!supported) {
-    return (
-      <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>
-        {hint || "当前浏览器不支持语音识别，请直接打字输入。"}
-      </p>
-    );
-  }
+  const active = state !== "idle";
+  const label =
+    state === "starting"
+      ? "准备中… 点击取消"
+      : state === "listening"
+        ? "聆听中… 点击停止"
+        : state === "processing"
+          ? "识别中… 点击结束"
+          : "🎤 点击开始说话";
 
   return (
     <div style={{ display: "grid", gap: 6 }}>
       <button
         type="button"
-        className={`btn ${listening ? "btn-primary anim-pulse" : "btn-secondary"}`}
-        disabled={disabled}
+        className={`btn ${active ? "btn-primary anim-pulse" : "btn-secondary"}`}
+        disabled={disabled && !active}
         onClick={() => {
-          void (async () => {
-            if (mode === "native") {
-              if (listening) {
-                await stopNativeRecognition();
-                setListening(false);
-                return;
-              }
-              setHint("");
-              setListening(true);
-              try {
-                const text = await recognizeOnceNative();
-                if (text) onResultRef.current(text);
-                setHint("");
-              } catch (e) {
-                const msg =
-                  e instanceof Error
-                    ? e.message
-                    : "语音识别失败，请改用文字输入。";
-                setHint(msg);
-              } finally {
-                setListening(false);
-              }
-              return;
-            }
-
-            const rec = recRef.current;
-            if (!rec) return;
-            try {
-              if (listening) {
-                rec.stop();
-                setListening(false);
-                return;
-              }
-              setHint("");
-              setListening(true);
-              rec.start();
-            } catch {
-              setListening(false);
-              setHint("无法启动语音识别，请改用文字输入。");
-            }
-          })();
+          const c = ctrlRef.current;
+          if (!c) return;
+          if (c.isActive()) {
+            c.stop();
+            return;
+          }
+          setHint("");
+          void stopSpeaking();
+          void c.start();
         }}
       >
-        {listening ? "聆听中… 点击停止" : "🎤 点击开始说话"}
+        {label}
       </button>
-      {hint && (
-        <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>{hint}</p>
+      {active && live && <p style={{ color: "var(--brand-deep)", fontSize: 14, margin: 0 }}>{live}</p>}
+      {active && !live && state === "listening" && (
+        <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>
+          请用英语说，说完停顿一下会自动结束；最长 30 秒。
+        </p>
       )}
+      {!active && hint && <p style={{ color: "var(--muted)", fontSize: 13, margin: 0 }}>{hint}</p>}
     </div>
   );
 }

@@ -106,99 +106,107 @@ export async function stopSpeaking(): Promise<void> {
   }
 }
 
-type RecognitionLike = {
+// ============================================================== 语音识别
+// 全应用所有“说话”按钮都经过这里 → SpeechController（src/lib/speech-session.ts）。
+
+import {
+  SpeechController,
+  type ListenerHandle,
+  type SpeechCallbacks,
+  type SpeechOptions,
+  type SpeechPluginLike,
+} from "./speech-session";
+
+export { SPEECH_HINTS, type ListenState } from "./speech-session";
+
+type WebRecognition = {
   lang: string;
   interimResults: boolean;
   continuous: boolean;
+  maxAlternatives: number;
   start: () => void;
   stop: () => void;
-  onresult: ((ev: { results: SpeechRecognitionResultList }) => void) | null;
+  abort: () => void;
+  onstart: (() => void) | null;
+  onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
   onerror: ((ev: { error: string }) => void) | null;
   onend: (() => void) | null;
 };
 
-/** Web Speech API recognizer (browser only). */
-export function createRecognizer(): RecognitionLike | null {
+/** 浏览器 Web Speech API 适配成与原生插件相同的接口（仅网页版开发调试用） */
+function createWebSpeechPlugin(): SpeechPluginLike | null {
   if (typeof window === "undefined") return null;
   const SR =
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (window as any).SpeechRecognition ||
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (window as any).webkitSpeechRecognition;
+    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
   if (!SR) return null;
-  const rec = new SR() as RecognitionLike;
-  rec.lang = LANG;
-  rec.interimResults = false;
-  rec.continuous = false;
-  return rec;
+  const listeners = { partialResults: new Set<(d: { matches: string[] }) => void>(), listeningState: new Set<(d: { status: "started" | "stopped" }) => void>() };
+  let rec: WebRecognition | null = null;
+  const plugin = {
+    available: async () => ({ available: true }),
+    checkPermissions: async () => ({ speechRecognition: "granted" }),
+    requestPermissions: async () => ({ speechRecognition: "granted" }),
+    start: async () => {
+      try {
+        rec?.abort();
+      } catch {
+        // ignore
+      }
+      const r = new SR() as WebRecognition;
+      r.lang = LANG;
+      r.interimResults = true;
+      r.continuous = false;
+      r.maxAlternatives = 1;
+      r.onstart = () => listeners.listeningState.forEach((f) => f({ status: "started" }));
+      r.onresult = (ev) => {
+        let t = "";
+        for (let i = 0; i < ev.results.length; i++) t += ev.results[i]?.[0]?.transcript || "";
+        listeners.partialResults.forEach((f) => f({ matches: [t] }));
+      };
+      r.onerror = () => listeners.listeningState.forEach((f) => f({ status: "stopped" }));
+      r.onend = () => listeners.listeningState.forEach((f) => f({ status: "stopped" }));
+      rec = r;
+      r.start();
+    },
+    stop: async () => {
+      try {
+        rec?.stop();
+      } catch {
+        // ignore
+      }
+    },
+    addListener: async (name: "partialResults" | "listeningState", fn: (d: never) => void): Promise<ListenerHandle> => {
+      const set = listeners[name] as Set<unknown>;
+      set.add(fn);
+      return { remove: () => void set.delete(fn) };
+    },
+  };
+  return plugin as unknown as SpeechPluginLike;
 }
 
-export async function isNativeSpeechAvailable(): Promise<boolean> {
-  if (!isNative()) return false;
-  try {
-    const { SpeechRecognition } = await import(
-      "@capacitor-community/speech-recognition"
-    );
-    const { available } = await SpeechRecognition.available();
-    return !!available;
-  } catch {
-    return false;
+let pluginPromise: Promise<SpeechPluginLike | null> | null = null;
+
+/** 原生用 @capacitor-community/speech-recognition，网页用 Web Speech API；都没有返回 null */
+export function getSpeechPlugin(): Promise<SpeechPluginLike | null> {
+  if (!pluginPromise) {
+    pluginPromise = (async () => {
+      if (isNative()) {
+        try {
+          const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
+          return SpeechRecognition as unknown as SpeechPluginLike;
+        } catch {
+          return null;
+        }
+      }
+      return createWebSpeechPlugin();
+    })();
   }
+  return pluginPromise;
 }
 
-export async function ensureMicPermission(): Promise<boolean> {
-  if (!isNative()) return true;
-  try {
-    const { SpeechRecognition } = await import(
-      "@capacitor-community/speech-recognition"
-    );
-    let status = await SpeechRecognition.checkPermissions();
-    if (status.speechRecognition !== "granted") {
-      status = await SpeechRecognition.requestPermissions();
-    }
-    return status.speechRecognition === "granted";
-  } catch {
-    return false;
-  }
-}
-
-/** Native one-shot recognition; returns best match or throws with Chinese message. */
-export async function recognizeOnceNative(): Promise<string> {
-  const { SpeechRecognition } = await import(
-    "@capacitor-community/speech-recognition"
-  );
-  const { available } = await SpeechRecognition.available();
-  if (!available) {
-    throw new Error("当前设备不支持语音识别，请改用文字输入。");
-  }
-  const ok = await ensureMicPermission();
-  if (!ok) {
-    throw new Error("麦克风权限被拒绝，请在系统设置中允许，或改用文字输入。");
-  }
-  const result = await SpeechRecognition.start({
-    language: LANG,
-    maxResults: 1,
-    prompt: "请开始说话",
-    partialResults: false,
-    popup: false,
-  });
-  const text = result.matches?.[0]?.trim() || "";
-  if (!text) {
-    throw new Error("没有识别到内容，请再说一次或改用文字输入。");
-  }
-  return text;
-}
-
-export async function stopNativeRecognition(): Promise<void> {
-  if (!isNative()) return;
-  try {
-    const { SpeechRecognition } = await import(
-      "@capacitor-community/speech-recognition"
-    );
-    await SpeechRecognition.stop();
-  } catch {
-    // ignore
-  }
+/** 唯一的语音识别入口：每个说话按钮创建一个控制器 */
+export function createSpeechController(cb: SpeechCallbacks, opts?: SpeechOptions): SpeechController {
+  return new SpeechController(getSpeechPlugin, cb, { language: LANG, ...opts });
 }
 
 export function isNativePlatform(): boolean {
