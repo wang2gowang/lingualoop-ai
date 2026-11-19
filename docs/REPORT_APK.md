@@ -155,3 +155,20 @@ npx cap sync android   # 或 npm run apk:sync
 **测试**：lint 通过；`npm test` 共 11 项全部通过；build、`cap sync`、`assembleDebug` 均通过。
 
 版本 1.3.3（versionCode 6），签名与之前相同（同一 debug keystore），可直接覆盖安装，数据保留。
+
+
+## v7（1.3.4）：按住说话、松开自动识别，修好“聆听中”卡住
+
+**原因**：`@capacitor-community/speech-recognition@7.0.1` 的 Android `stop()` 从未 `call.resolve()`，JS 里 `await stop()` 会永远挂起；再用 `partialResults: false` 时，`start()` 要等系统 `onResults`/`onError`，不少手机一直不回调，按钮就停在“聆听中… 点击停止”。
+
+**改动**：
+- 说话按钮改成 **按住说话、松开结束并自动识别**（口语陪练、分级测评、练习页共用同一个 `MicButton`）。空闲文案是「🎤 按住说话」，按住时显示「松开结束」，可显示实时识别文字。用 Pointer Events + `setPointerCapture`，手指滑出按钮松手也算结束；忽略随后的 `click`，避免又开一轮。
+- 识别改用 `partialResults: true, popup: false`：先注册 `partialResults` 监听再 `start()`。松开后界面立刻离开聆听状态，`stop()` 只 fire-and-forget，再等约 500ms 收取最终结果；没识别到就提示再说一次或打字。按得很快、`start()` 在松手之后才返回时，也会再发一次 `stop()`，避免僵尸监听。
+- 按钮始终显示，不再用 `available()` 预检查或“正在检测语音识别…”把按钮藏起来。权限在第一次按下时申请。语言仍是 `en-US`。网页版用 Web Speech API 做同样的按住说话。
+- 给插件 `SpeechRecognition.java` 的 `stop()` 打了补丁：`stopListening()` 之后调用 `call.resolve()`（未在听也 resolve，只在异常时 reject），并通知 `listeningState: stopped`。用 `patch-package` 固化（`patches/` + `postinstall` / `apk:sync` 会自动重放），避免以后 `npm install` / `cap sync` 把修复冲掉。
+- 应用 `AndroidManifest` 补了 `RecognitionService` 的 `<queries>`，保证 Android 11+ 能看见识别服务。
+- 朗读（TTS）、自适应出题、AI 设置未改。
+
+**测试**：`npm test`（自适应原有测试 + 新增语音会话 / 按钮测试）。模拟 `stop()` 永不返回时，松开后界面立刻回到空闲并交出识别文字；快速按放在 `start()` 返回后仍会 stop。未能在真机上实测。
+
+版本 1.3.4（versionCode 7），签名与之前相同（同一 debug keystore），可直接覆盖安装，数据保留。

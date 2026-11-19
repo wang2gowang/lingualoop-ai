@@ -1,0 +1,21 @@
+diff --git a/node_modules/@capacitor-community/speech-recognition/android/src/main/java/com/getcapacitor/community/speechrecognition/SpeechRecognition.java b/node_modules/@capacitor-community/speech-recognition/android/src/main/java/com/getcapacitor/community/speechrecognition/SpeechRecognition.java
+index a99ea69..bf1a307 100644
+--- a/node_modules/@capacitor-community/speech-recognition/android/src/main/java/com/getcapacitor/community/speechrecognition/SpeechRecognition.java
++++ b/node_modules/@capacitor-community/speech-recognition/android/src/main/java/com/getcapacitor/community/speechrecognition/SpeechRecognition.java
+@@ -90,7 +90,16 @@ public class SpeechRecognition extends Plugin implements Constants {
+             stopListening();
+         } catch (Exception ex) {
+             call.reject(ex.getLocalizedMessage());
++            return;
++        }
++        try {
++            JSObject ret = new JSObject();
++            ret.put("status", "stopped");
++            notifyListeners(LISTENING_EVENT, ret);
++        } catch (Exception ignored) {
++            // notifying is optional; the JS call must still resolve
+         }
++        call.resolve();
+     }
+ 
+     @PluginMethod

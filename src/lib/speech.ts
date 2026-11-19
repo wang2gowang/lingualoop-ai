@@ -1,6 +1,7 @@
 "use client";
 
 import { Capacitor } from "@capacitor/core";
+import type { HoldToTalkBridge } from "@/lib/hold-to-talk";
 
 const LANG = "en-US";
 
@@ -112,24 +113,40 @@ type RecognitionLike = {
   continuous: boolean;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
   onresult: ((ev: { results: SpeechRecognitionResultList }) => void) | null;
   onerror: ((ev: { error: string }) => void) | null;
   onend: (() => void) | null;
 };
 
-/** Web Speech API recognizer (browser only). */
-export function createRecognizer(): RecognitionLike | null {
+function getSpeechRecognitionCtor(): (new () => RecognitionLike) | null {
   if (typeof window === "undefined") return null;
   const SR =
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (window as any).SpeechRecognition ||
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (window as any).webkitSpeechRecognition;
+  return SR || null;
+}
+
+/** Web Speech API recognizer (browser only). */
+export function createRecognizer(): RecognitionLike | null {
+  const SR = getSpeechRecognitionCtor();
   if (!SR) return null;
-  const rec = new SR() as RecognitionLike;
+  const rec = new SR();
   rec.lang = LANG;
   rec.interimResults = false;
   rec.continuous = false;
+  return rec;
+}
+
+function createHoldRecognizer(): RecognitionLike | null {
+  const SR = getSpeechRecognitionCtor();
+  if (!SR) return null;
+  const rec = new SR();
+  rec.lang = LANG;
+  rec.interimResults = true;
+  rec.continuous = true;
   return rec;
 }
 
@@ -162,45 +179,106 @@ export async function ensureMicPermission(): Promise<boolean> {
   }
 }
 
-/** Native one-shot recognition; returns best match or throws with Chinese message. */
-export async function recognizeOnceNative(): Promise<string> {
-  const { SpeechRecognition } = await import(
-    "@capacitor-community/speech-recognition"
-  );
-  const { available } = await SpeechRecognition.available();
-  if (!available) {
-    throw new Error("当前设备不支持语音识别，请改用文字输入。");
-  }
-  const ok = await ensureMicPermission();
-  if (!ok) {
-    throw new Error("麦克风权限被拒绝，请在系统设置中允许，或改用文字输入。");
-  }
-  const result = await SpeechRecognition.start({
-    language: LANG,
-    maxResults: 1,
-    prompt: "请开始说话",
-    partialResults: false,
-    popup: false,
-  });
-  const text = result.matches?.[0]?.trim() || "";
-  if (!text) {
-    throw new Error("没有识别到内容，请再说一次或改用文字输入。");
-  }
-  return text;
-}
-
-export async function stopNativeRecognition(): Promise<void> {
+/**
+ * Fire-and-forget native stop. Never await the plugin Promise — older
+ * plugin builds never resolve stop(), which used to freeze the UI.
+ */
+export function stopNativeRecognition(): void {
   if (!isNative()) return;
-  try {
-    const { SpeechRecognition } = await import(
-      "@capacitor-community/speech-recognition"
-    );
-    await SpeechRecognition.stop();
-  } catch {
-    // ignore
-  }
+  void (async () => {
+    try {
+      const { SpeechRecognition } = await import(
+        "@capacitor-community/speech-recognition"
+      );
+      const p = SpeechRecognition.stop();
+      void Promise.resolve(p).catch(() => undefined);
+    } catch {
+      // ignore
+    }
+  })();
 }
 
 export function isNativePlatform(): boolean {
   return isNative();
 }
+
+export async function createNativeSpeechBridge(): Promise<HoldToTalkBridge> {
+  const { SpeechRecognition } = await import(
+    "@capacitor-community/speech-recognition"
+  );
+  return {
+    async start(opts) {
+      await SpeechRecognition.start({
+        language: opts.language,
+        maxResults: opts.maxResults,
+        prompt: opts.prompt,
+        partialResults: true,
+        popup: false,
+      });
+    },
+    stop() {
+      try {
+        return SpeechRecognition.stop();
+      } catch {
+        // ignore
+      }
+    },
+    async addPartialListener(cb) {
+      const handle = await SpeechRecognition.addListener(
+        "partialResults",
+        (data) => {
+          cb((data?.matches || []).map((m) => String(m)));
+        },
+      );
+      return () => {
+        void handle.remove();
+      };
+    },
+    ensurePermission: ensureMicPermission,
+  };
+}
+
+export function createWebSpeechBridge(): HoldToTalkBridge | null {
+  const rec = createHoldRecognizer();
+  if (!rec) return null;
+
+  return {
+    async start() {
+      rec.start();
+    },
+    stop() {
+      try {
+        rec.stop();
+      } catch {
+        try {
+          rec.abort?.();
+        } catch {
+          // ignore
+        }
+      }
+    },
+    addPartialListener(cb) {
+      rec.onresult = (ev) => {
+        const results = ev.results;
+        let text = "";
+        for (let i = 0; i < results.length; i++) {
+          text += results[i]?.[0]?.transcript || "";
+        }
+        const trimmed = text.trim();
+        if (trimmed) cb([trimmed]);
+      };
+      return () => {
+        rec.onresult = null;
+      };
+    },
+    addErrorListener(cb) {
+      rec.onerror = (ev) => {
+        cb(ev?.error || "");
+      };
+      return () => {
+        rec.onerror = null;
+      };
+    },
+  };
+}
+
